@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Live Risk Dashboard</title>
+
+  <!-- Chart.js for the 72h trend (CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+  <style>
+    :root{
+      --bg:#ffffff;
+      --fg:#0b0b0b;
+      --muted:#666;
+      --border:#e6e6e6;
+      --soft:#f7f7f7;
+      --good:#16a34a;
+      --warn:#f59e0b;
+      --bad:#dc2626;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, "Apple Color Emoji","Segoe UI Emoji";
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans)}
+    .wrap{max-width:1100px;margin:0 auto;padding:20px}
+    header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    h1{margin:0;font-size:28px;letter-spacing:-0.02em}
+    .sub{color:var(--muted);font-size:13px}
+    .toprow{display:grid;grid-template-columns:1.3fr 1fr;gap:12px;margin-top:14px}
+    @media (max-width:900px){ .toprow{grid-template-columns:1fr} }
+    .card{border:1px solid var(--border);border-radius:14px;padding:14px;background:#fff}
+    .big{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    .score{
+      font-family:var(--mono);
+      font-size:46px;
+      line-height:1;
+      letter-spacing:-0.02em;
+    }
+    .pill{border:1px solid var(--border);border-radius:999px;padding:6px 10px;font-size:12px}
+    .pill.good{border-color:rgba(22,163,74,.35); color:var(--good)}
+    .pill.warn{border-color:rgba(245,158,11,.35); color:var(--warn)}
+    .pill.bad{border-color:rgba(220,38,38,.35); color:var(--bad)}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+    @media (max-width:900px){ .grid{grid-template-columns:1fr} }
+    .sigHead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .sigTitle{font-weight:600}
+    .sigVal{font-family:var(--mono);font-size:22px}
+    .mini{color:var(--muted);font-size:12px;margin-top:2px}
+    .bar{height:8px;background:var(--soft);border-radius:999px;overflow:hidden;border:1px solid var(--border);margin-top:10px}
+    .bar > div{height:100%;width:0%}
+    .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+    .btn{
+      border:1px solid var(--border);
+      background:#fff;
+      border-radius:10px;
+      padding:8px 10px;
+      font-size:12px;
+      cursor:pointer;
+    }
+    .btn:hover{background:var(--soft)}
+    .foot{margin-top:12px;color:var(--muted);font-size:12px}
+    .err{color:var(--bad)}
+    .ok{color:var(--good)}
+    .muted{color:var(--muted)}
+    canvas{max-height:280px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Live Risk Dashboard</h1>
+        <div class="sub">Composite monitor (news · markets · aviation · weather). Not official. Use judgment.</div>
+      </div>
+      <div class="sub">Updated <span id="updated">--:--:--</span></div>
+    </header>
+
+    <section class="toprow">
+      <div class="card">
+        <div class="big">
+          <div>
+            <div class="sub">Composite Risk Score</div>
+            <div class="score"><span id="riskScore">--</span><span class="sub">/100</span></div>
+          </div>
+          <div>
+            <div id="alertPill" class="pill">Loading…</div>
+            <div class="mini">Projected next 8h: <span id="proj8h" class="muted">--</span></div>
+          </div>
+        </div>
+        <div class="bar" aria-label="risk bar"><div id="riskBar"></div></div>
+
+        <div class="row">
+          <button class="btn" id="refreshBtn">Refresh now</button>
+          <span class="mini">Auto-refresh: <span id="refreshEvery">60</span>s</span>
+          <span class="mini">Mode: <span id="modeLabel">LIVE</span></span>
+          <span class="mini" id="statusLine"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">72-Hour Risk Trend</div>
+          <div class="mini">rolling updates</div>
+        </div>
+        <canvas id="trendChart"></canvas>
+      </div>
+    </section>
+
+    <section class="grid" style="margin-top:12px">
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">News Intel (GDELT)</div>
+          <div class="pill" id="newsPill">…</div>
+        </div>
+        <div class="sigVal" id="newsVal">--</div>
+        <div class="mini">Mentions in last 8h (keywords + sources)</div>
+        <div class="mini muted" id="newsDetail">--</div>
+      </div>
+
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">Market Odds (Polymarket)</div>
+          <div class="pill" id="mktPill">…</div>
+        </div>
+        <div class="sigVal" id="mktVal">--</div>
+        <div class="mini">Implied probability from outcomePrices</div>
+        <div class="mini muted" id="mktDetail">--</div>
+      </div>
+
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">Weather (Open-Meteo)</div>
+          <div class="pill" id="wxPill">…</div>
+        </div>
+        <div class="sigVal" id="wxVal">--</div>
+        <div class="mini">Wind + precip at target point</div>
+        <div class="mini muted" id="wxDetail">--</div>
+      </div>
+
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">Civil Aviation (OpenSky)</div>
+          <div class="pill" id="airPill">optional</div>
+        </div>
+        <div class="sigVal" id="airVal">--</div>
+        <div class="mini">Aircraft count in bounding box</div>
+        <div class="mini muted" id="airDetail">Requires OpenSky access; may rate-limit.</div>
+      </div>
+
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">Custom Signal</div>
+          <div class="pill" id="customPill">slot</div>
+        </div>
+        <div class="sigVal" id="customVal">--</div>
+        <div class="mini">Your own endpoint / manual feed</div>
+        <div class="mini muted" id="customDetail">Edit CONFIG.custom.fetcher()</div>
+      </div>
+
+      <div class="card">
+        <div class="sigHead">
+          <div class="sigTitle">Inputs</div>
+          <div class="pill">config</div>
+        </div>
+        <div class="mini">
+          Edit keywords, market search, coordinates, refresh rate.
+          <div class="mini muted" style="margin-top:8px;font-family:var(--mono);white-space:pre-wrap" id="cfgPreview"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="foot">
+      <span class="muted">Tip:</span> Put any API keys server-side (proxy) to avoid exposing them. This template uses mostly no-key public endpoints.
+    </div>
+  </div>
+
+<script>
+/** =========================
+ *  CONFIG — EDIT THIS
+ *  ========================= */
+const CONFIG = {
+  refreshSeconds: 60,
+
+  // “Topic” keywords for news intensity (GDELT Doc 2.0)
+  news: {
+    // Keep it broad; refine later
+    query: '("US" OR "United States" OR Pentagon) (strike OR strikes OR attack OR escalation) (Iran OR Iranian)',
+    timespan: "8h",            // last 8 hours
+    maxrecords: 250,
+    // Optional: constrain to specific domains:
+    // sources: ["bbc.co.uk", "aljazeera.com"]
+    sources: []
+  },
+
+  // Polymarket — we’ll search markets by text and pick the best match
+  market: {
+    searchText: "US strike Iran",  // change this to the exact market title keywords you want
+    outcomeLabel: "Yes"            // which outcome to treat as probability
+  },
+
+  // Weather target point (e.g., Tehran)
+  weather: {
+    latitude: 35.6892,
+    longitude: 51.3890
+  },
+
+  // OpenSky bounding box (roughly Iran + surroundings)
+  aviation: {
+    enabled: false,    // set true to try it
+    lamin: 24.0, lomin: 42.0, lamax: 40.5, lomax: 64.5
+    // Note: /states/all is rate limited for anonymous users.
+  },
+
+  // Custom slot — return a number 0..100 plus a label
+  custom: {
+    enabled: false,
+    fetcher: async () => ({ value: 0, label: "Disabled", detail: "Enable and implement custom.fetcher()" })
+  },
+
+  // How much each signal influences the composite risk score
+  weights: {
+    news: 0.35,
+    market: 0.35,
+    weather: 0.15,
+    aviation: 0.15,
+    custom: 0.00
+  }
+};
+
+/** =========================
+ *  HELPERS
+ *  ========================= */
+const $ = (id) => document.getElementById(id);
+const clamp = (n,min,max)=>Math.max(min,Math.min(max,n));
+const nowISO = ()=> new Date().toISOString();
+
+function setStatus(msg, kind="muted"){
+  const el = $("statusLine");
+  el.className = "mini " + kind;
+  el.textContent = msg;
+}
+
+function pill(el, text, level){
+  el.textContent = text;
+  el.className = "pill " + (level || "");
+}
+
+function pct(n){ return `${Math.round(n)}%`; }
+
+// Log-ish normalization for counts into 0..100
+function scoreFromCount(count, softCap=300){
+  // map 0..softCap with diminishing returns
+  const x = Math.log10(1 + count);
+  const m = Math.log10(1 + softCap);
+  return clamp((x/m)*100, 0, 100);
+}
+
+function scoreFromWeather({ windKph, precipMm }){
+  // crude “operational-favorable” proxy: low wind + low precip => higher score
+  const windScore = clamp(100 - (windKph * 4), 0, 100);
+  const precipScore = clamp(100 - (precipMm * 25), 0, 100);
+  return Math.round((windScore*0.6 + precipScore*0.4));
+}
+
+function blendedScore(parts){
+  let total = 0;
+  for(const [k,v] of Object.entries(parts)){
+    total += v.score * (CONFIG.weights[k] || 0);
+  }
+  return clamp(Math.round(total), 0, 100);
+}
+
+function alertLevel(score){
+  if(score >= 75) return { label:"HIGH", cls:"bad" };
+  if(score >= 45) return { label:"ELEVATED", cls:"warn" };
+  return { label:"LOW", cls:"good" };
+}
+
+/** =========================
+ *  DATA FETCHERS
+ *  ========================= */
+
+// 1) GDELT Doc 2.0 API: /api/v2/doc/doc?query=...&mode=artlist&format=json&timespan=...
+async function fetchNews(){
+  const base = "https://api.gdeltproject.org/api/v2/doc/doc";
+  const params = new URLSearchParams();
+  let q = CONFIG.news.query;
+
+  if(CONFIG.news.sources?.length){
+    const domains = CONFIG.news.sources.map(d => `domain:${d}`).join(" OR ");
+    q = `(${q}) (${domains})`;
+  }
+
+  params.set("query", q);
+  params.set("mode", "artlist");
+  params.set("format", "json");
+  params.set("timespan", CONFIG.news.timespan);
+  params.set("maxrecords", String(CONFIG.news.maxrecords || 250));
+  params.set("sort", "datedesc");
+  const url = `${base}?${params.toString()}`;
+
+  const res = await fetch(url);
+  if(!res.ok) throw new Error(`GDELT ${res.status}`);
+  const data = await res.json();
+
+  const articles = data.articles || [];
+  const count = articles.length;
+
+  const score = scoreFromCount(count, 350);
+  return {
+    value: count,
+    score,
+    label: `${count} hits`,
+    detail: `timespan=${CONFIG.news.timespan} · query=${CONFIG.news.query.slice(0,80)}${CONFIG.news.query.length>80?"…":""}`
+  };
+}
+
+// 2) Polymarket Gamma API: /markets?search=...
+async function fetchMarket(){
+  const base = "https://gamma-api.polymarket.com/markets";
+  const params = new URLSearchParams();
+  params.set("limit", "25");
+  params.set("offset", "0");
+  params.set("search", CONFIG.market.searchText);
+  const url = `${base}?${params.toString()}`;
+
+  const res = await fetch(url);
+  if(!res.ok) throw new Error(`Polymarket ${res.status}`);
+  const markets = await res.json();
+
+  if(!Array.isArray(markets) || markets.length === 0){
+    return { value: null, score: 0, label: "No match", detail: `search="${CONFIG.market.searchText}"` };
+  }
+
+  // Pick the market with the highest volume (fallback)
+  markets.sort((a,b)=> (Number(b.volume || 0) - Number(a.volume || 0)));
+  const m = markets[0];
+
+  // outcomePrices and outcomes are strings in arrays (per docs)
+  let outcomes = [];
+  let prices = [];
+  try{
+    outcomes = JSON.parse(m.outcomes || "[]");
+    prices = JSON.parse(m.outcomePrices || "[]").map(Number);
+  }catch(e){ /* ignore */ }
+
+  const idx = outcomes.findIndex(o => String(o).toLowerCase() === String(CONFIG.market.outcomeLabel).toLowerCase());
+  const p = (idx >= 0 && prices[idx] != null) ? prices[idx] : null;
+
+  const score = p == null ? 0 : clamp(Math.round(p*100), 0, 100);
+
+  return {
+    value: p == null ? null : Math.round(p*1000)/10, // one decimal percent
+    score,
+    label: p == null ? "N/A" : `${(p*100).toFixed(1)}%`,
+    detail: `market="${m.question || m.title || "unknown"}" · volume=${m.volume || "?"}`
+  };
+}
+
+// 3) Open-Meteo: /v1/forecast?latitude=...&longitude=...&hourly=...
+async function fetchWeather(){
+  const { latitude, longitude } = CONFIG.weather;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(latitude)}&longitude=${encodeURIComponent(longitude)}&hourly=precipitation,wind_speed_10m&forecast_days=1`;
+  const res = await fetch(url);
+  if(!res.ok) throw new Error(`Open-Meteo ${res.status}`);
+  const data = await res.json();
+
+  const ws = data.hourly?.wind_speed_10m?.[0] ?? null;
+  const pr = data.hourly?.precipitation?.[0] ?? null;
+
+  const windKph = ws == null ? 0 : Number(ws);
+  const precipMm = pr == null ? 0 : Number(pr);
+
+  const score = scoreFromWeather({ windKph, precipMm });
+
+  return {
+    value: `${Math.round(windKph)} km/h · ${precipMm.toFixed(1)} mm`,
+    score,
+    label: `${score}/100`,
+    detail: `lat=${latitude}, lon=${longitude}`
+  };
+}
+
+// 4) OpenSky: GET /api/states/all?lamin=...&lomin=...&lamax=...&lomax=...
+async function fetchAviation(){
+  if(!CONFIG.aviation.enabled){
+    return { value: null, score: 0, label: "Disabled", detail: "Enable CONFIG.aviation.enabled" };
+  }
+  const { lamin,lomin,lamax,lomax } = CONFIG.aviation;
+  const url = `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`;
+  const res = await fetch(url);
+  if(!res.ok) throw new Error(`OpenSky ${res.status}`);
+  const data = await res.json();
+  const count = Array.isArray(data.states) ? data.states.length : 0;
+
+  // Heuristic: lower civilian density could correlate with elevated tension — map inverse-ish:
+  // (You can flip this based on your thesis)
+  const score = clamp(100 - scoreFromCount(count, 500), 0, 100);
+
+  return {
+    value: count,
+    score,
+    label: `${count} aircraft`,
+    detail: `bbox=[${lamin},${lomin}]..[${lamax},${lomax}]`
+  };
+}
+
+async function fetchCustom(){
+  if(!CONFIG.custom.enabled) return { value: null, score: 0, label: "Disabled", detail: "Enable CONFIG.custom.enabled" };
+  const r = await CONFIG.custom.fetcher();
+  return {
+    value: r.value,
+    score: clamp(Number(r.value)||0, 0, 100),
+    label: r.label || `${r.value}`,
+    detail: r.detail || ""
+  };
+}
+
+/** =========================
+ *  UI + TREND STORAGE
+ *  ========================= */
+let chart;
+function initChart(){
+  const ctx = $("trendChart");
+  chart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: [],
+      datasets: [{ label: "Risk", data: [], tension: 0.25 }]
+    },
+    options: {
+      responsive: true,
+      animation: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        y: { min: 0, max: 100, ticks: { stepSize: 25 } },
+        x: { ticks: { maxRotation: 0, autoSkip: true } }
+      }
+    }
+  });
+}
+
+function loadTrend(){
+  try{
+    const raw = localStorage.getItem("riskTrend") || "[]";
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  }catch{ return []; }
+}
+
+function saveTrend(arr){
+  localStorage.setItem("riskTrend", JSON.stringify(arr.slice(-200)));
+}
+
+function pushTrend(score){
+  const arr = loadTrend();
+  const t = new Date();
+  const label = t.toLocaleString(undefined, { hour:"2-digit", minute:"2-digit" });
+  arr.push({ ts: t.getTime(), label, score });
+  // Keep ~72h worth at refresh rate: 72h / 1min = 4320 points (too many for local)
+  // We'll keep last 300 points for UI and compute 72h label loosely.
+  const trimmed = arr.slice(-300);
+  saveTrend(trimmed);
+  return trimmed;
+}
+
+function updateChart(trend){
+  const labels = trend.map(p=>p.label);
+  const data = trend.map(p=>p.score);
+  chart.data.labels = labels;
+  chart.data.datasets[0].data = data;
+  chart.update();
+}
+
+function projectNext8h(trend){
+  if(trend.length < 6) return null;
+  // simple linear slope over last ~6 points
+  const last = trend.slice(-6);
+  const dy = last[last.length-1].score - last[0].score;
+  const slopePerStep = dy / (last.length-1);
+  // project 8 hours in “steps” based on refreshSeconds
+  const steps = Math.round((8*3600) / CONFIG.refreshSeconds);
+  const proj = last[last.length-1].score + slopePerStep * steps;
+  return clamp(Math.round(proj), 0, 100);
+}
+
+function paintComposite(score){
+  $("riskScore").textContent = score;
+
+  const lvl = alertLevel(score);
+  pill($("alertPill"), `Tactical Alert: ${lvl.label}`, lvl.cls);
+
+  const bar = $("riskBar");
+  bar.style.width = `${score}%`;
+  bar.style.background = (lvl.cls === "bad") ? "var(--bad)" : (lvl.cls==="warn" ? "var(--warn)" : "var(--good)");
+}
+
+function paintSignal(idPrefix, result, levelFromScore=true){
+  const valEl = $(idPrefix+"Val");
+  const pillEl = $(idPrefix+"Pill");
+  const detailEl = $(idPrefix+"Detail");
+
+  if(valEl) valEl.textContent = (result.value == null ? "--" : result.value);
+  if(detailEl) detailEl.textContent = result.detail || "--";
+
+  const s = result.score ?? 0;
+  let cls = "";
+  if(levelFromScore){
+    cls = (s >= 75) ? "bad" : (s >= 45 ? "warn" : "good");
+  }
+  if(pillEl) pill(pillEl, result.label || "OK", cls);
+}
+
+/** =========================
+ *  MAIN LOOP
+ *  ========================= */
+let timer;
+
+async function refreshAll(){
+  $("updated").textContent = new Date().toLocaleTimeString(undefined, {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  setStatus("Fetching…");
+
+  try{
+    const [news, market, weather, aviation, custom] = await Promise.all([
+      fetchNews(),
+      fetchMarket(),
+      fetchWeather(),
+      fetchAviation().catch(e => ({ value:null, score:0, label:"Unavailable", detail:String(e.message||e) })),
+      fetchCustom().catch(e => ({ value:null, score:0, label:"Unavailable", detail:String(e.message||e) }))
+    ]);
+
+    paintSignal("news", news);
+    paintSignal("mkt", market);
+    paintSignal("wx", weather);
+    paintSignal("air", aviation);
+    paintSignal("custom", custom);
+
+    const parts = { news, market, weather, aviation, custom };
+    const score = blendedScore(parts);
+
+    paintComposite(score);
+
+    const trend = pushTrend(score);
+    updateChart(trend);
+
+    const proj = projectNext8h(trend);
+    $("proj8h").textContent = (proj == null ? "--" : `${proj}/100`);
+
+    setStatus("Live.", "ok");
+  }catch(err){
+    console.error(err);
+    setStatus("Error fetching one or more signals.", "err");
+  }
+}
+
+function start(){
+  $("refreshEvery").textContent = CONFIG.refreshSeconds;
+  $("cfgPreview").textContent = JSON.stringify({
+    refreshSeconds: CONFIG.refreshSeconds,
+    news: { timespan: CONFIG.news.timespan, query: CONFIG.news.query },
+    market: CONFIG.market,
+    weather: CONFIG.weather,
+    aviation: { enabled: CONFIG.aviation.enabled }
+  }, null, 2);
+
+  initChart();
+  refreshAll();
+
+  if(timer) clearInterval(timer);
+  timer = setInterval(refreshAll, CONFIG.refreshSeconds * 1000);
+
+  $("refreshBtn").addEventListener("click", refreshAll);
+}
+
+start();
+</script>
+</body>
+</html>
